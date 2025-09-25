@@ -1,0 +1,142 @@
+blueprint:
+  name: Ankerspeicher Automatisierung (mit Hysterese & mehreren Zeitfenstern)
+  description: |
+    Steuert den Notladeschalter der Anker Solarbank abhängig vom Enpalspeicher,
+    PV-Leistung und Ladestand. Start nur im definierten Zeitfenster und stoppt
+    automatisch bei Sonnenuntergang oder wenn Bedingungen nicht mehr erfüllt sind.
+    Unterstützt mehrere Zeitfenster (z. B. 08–12 Uhr und 13–17 Uhr).
+  domain: automation
+  input:
+    enpal_battery:
+      name: Enpal Speicher
+      selector:
+        entity:
+          domain: sensor
+    anker_battery:
+      name: Anker Speicher
+      selector:
+        entity:
+          domain: sensor
+    pv_sensor:
+      name: PV-Leistung (W)
+      selector:
+        entity:
+          domain: sensor
+    anker_switch:
+      name: Anker Notladeoption (Schalter)
+      selector:
+        entity:
+          domain: switch
+    time_windows:
+      name: Zeitfenster
+      description: Liste von erlaubten Zeitfenstern (Start–Ende). Beispiel: 08:00-12:00, 13:00-17:00
+      default:
+        - "08:00-17:00"
+      selector:
+        object: {}
+    enpal_full:
+      name: Enpal Speicher voll ab (%)
+      default: 99
+      selector:
+        number:
+          min: 50
+          max: 100
+          unit_of_measurement: "%"
+          mode: slider
+    anker_not_full:
+      name: Anker Speicher laden bis (%)
+      default: 100
+      selector:
+        number:
+          min: 50
+          max: 100
+          unit_of_measurement: "%"
+          mode: slider
+    pv_start:
+      name: Mindest-PV-Leistung zum Starten (W)
+      default: 1200
+      selector:
+        number:
+          min: 0
+          max: 10000
+          unit_of_measurement: W
+          mode: slider
+    pv_stop:
+      name: Mindest-PV-Leistung zum Stoppen (W)
+      default: 800
+      selector:
+        number:
+          min: 0
+          max: 10000
+          unit_of_measurement: W
+          mode: slider
+
+variables:
+  time_windows: !input time_windows
+
+trigger:
+  - platform: numeric_state
+    entity_id: !input enpal_battery
+    above: !input enpal_full
+  - platform: numeric_state
+    entity_id: !input pv_sensor
+    above: !input pv_start
+  - platform: numeric_state
+    entity_id: !input anker_battery
+    above: !input anker_not_full
+  - platform: numeric_state
+    entity_id: !input pv_sensor
+    below: !input pv_stop
+    for:
+      minutes: 5
+  - platform: sun
+    event: sunset
+
+condition: []
+
+action:
+  - choose:
+      - conditions:
+          - condition: sun
+            after: sunrise
+            before: sunset
+          - condition: template
+            value_template: >
+              {% set now_time = now().strftime('%H:%M') %}
+              {% set valid = false %}
+              {% for win in time_windows %}
+                {% set start = win.split('-')[0] %}
+                {% set end = win.split('-')[1] %}
+                {% if start <= now_time <= end %}
+                  {% set valid = true %}
+                {% endif %}
+              {% endfor %}
+              {{ valid }}
+          - condition: numeric_state
+            entity_id: !input enpal_battery
+            above: !input enpal_full
+          - condition: numeric_state
+            entity_id: !input anker_battery
+            below: !input anker_not_full
+          - condition: numeric_state
+            entity_id: !input pv_sensor
+            above: !input pv_start
+        sequence:
+          - service: switch.turn_on
+            target:
+              entity_id: !input anker_switch
+      - conditions:
+          - condition: or
+            conditions:
+              - condition: numeric_state
+                entity_id: !input anker_battery
+                above: !input anker_not_full
+              - condition: numeric_state
+                entity_id: !input pv_sensor
+                below: !input pv_stop
+              - condition: sun
+                after: sunset
+        sequence:
+          - service: switch.turn_off
+            target:
+              entity_id: !input anker_switch
